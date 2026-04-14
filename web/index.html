@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>AR Fitness Tetris - Web Version</title>
+    <script>
+        /****************************************************************       
+         *                    游戏核心配置 (CORE CONFIG)                  *
+         ****************************************************************/
+        
+        // [1] 资源加载模式开关 (Resource Loading Mode)
+        // true:  使用服务器本地资源 (推荐，适合离线或私有部署)
+        // false: 使用 jsdelivr CDN 在线资源 (适合获取最新库文件)
+        window.USE_LOCAL_LIBS = false; 
+
+        // [2] 人脸识别功能开关 (Face Recognition Toggle)
+        // true:  开启人脸识别 (启动时会加载 AI 模型，显示 Player 姓名)
+        // false: 关闭人脸识别 (默认，启动最快，不影响身体动作控制)
+        window.ENABLE_FACE_RECOGNITION = true; 
+
+        /****************************************************************/
+
+        // Dynamic library loading based on CONFIG
+        const libs = window.USE_LOCAL_LIBS ? {
+            pose: "libs/pose.js",
+            camera: "libs/camera_utils.js",
+            drawing: "libs/drawing_utils.js",
+            faceapi: "libs/face-api.js",
+            pinyin: "libs/pinyin-pro.js",
+            vosk: "libs/vosk.js" // 将使用本地下载的 vosk-browser
+        } : {
+            pose: "https://cdn.jsdelivr.net/npm/@mediapipe/pose/pose.js",
+            camera: "https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js",
+            drawing: "https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js",
+            faceapi: "https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js",
+            pinyin: "https://cdn.jsdelivr.net/npm/pinyin-pro@3.16.4/dist/index.min.js",
+            vosk: "https://cdn.jsdelivr.net/npm/vosk-browser@0.0.7/dist/vosk.js"
+        };
+
+        // Inject scripts in order
+        document.write(`<script src="${libs.pose}" crossorigin="anonymous"><\/script>`);
+        document.write(`<script src="${libs.camera}" crossorigin="anonymous"><\/script>`);
+        document.write(`<script src="${libs.drawing}" crossorigin="anonymous"><\/script>`);
+        document.write(`<script src="${libs.faceapi}"><\/script>`);
+        // 引入 pinyin-pro 库用于前端拼音转换
+        document.write(`<script src="${libs.pinyin}"><\/script>`);
+        // 引入 vosk-browser 库用于前端离线语音识别
+        document.write(`<script src="${libs.vosk}"><\/script>`);
+    </script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: #000;
+            font-family: Arial, sans-serif;
+        }
+        #container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+        #input_video {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Flip video horizontally */
+        }
+        #output_canvas {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        #loading {
+            position: absolute;
+            color: white;
+            font-size: 24px;
+            z-index: 10;
+        }
+        /* 设备错误提示样式 */
+        #device-warning {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.95);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 999;
+            flex-direction: column;
+            padding: 40px;
+            box-sizing: border-box;
+            text-align: center;
+        }
+        #device-warning.hidden {
+            display: none;
+        }
+        #device-warning.no-camera {
+            background: linear-gradient(135deg, #330000 0%, #1a0000 100%);
+        }
+        #device-warning.no-mic {
+            background: linear-gradient(135deg, #333300 0%, #1a1a00 100%);
+        }
+        #device-warning h1 {
+            color: #ff4444;
+            font-size: 48px;
+            margin: 0 0 20px 0;
+            font-weight: bold;
+        }
+        #device-warning.no-mic h1 {
+            color: #ffaa00;
+        }
+        #device-warning p {
+            color: white;
+            font-size: 20px;
+            margin: 10px 0;
+            line-height: 1.6;
+        }
+        #device-warning .error-icon {
+            font-size: 80px;
+            margin-bottom: 20px;
+        }
+        #device-warning .instruction {
+            color: #aaa;
+            font-size: 16px;
+            margin-top: 30px;
+            padding: 20px;
+            border: 1px solid #555;
+            border-radius: 4px;
+            background: rgba(255, 255, 255, 0.05);
+            max-width: 600px;
+        }
+        #device-warning .instruction li {
+            text-align: left;
+            margin: 10px 0;
+        }
+        #device-warning button {
+            margin-top: 30px;
+            padding: 12px 30px;
+            font-size: 18px;
+            background: #ff6666;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        #device-warning.no-mic button {
+            background: #ffaa00;
+        }
+        #device-warning button:hover {
+            opacity: 0.8;
+        }
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            z-index: 100;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .btn {
+            background: rgba(255, 255, 255, 0.2);
+            color: white;
+            border: 1px solid white;
+            padding: 8px 16px;
+            cursor: pointer;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        .btn:hover {
+            background: rgba(255, 255, 255, 0.4);
+        }
+
+        /* 弹窗样式 */
+        #modal-overlay {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.85);
+            z-index: 1000;
+            overflow-y: auto;
+            padding: 20px;
+            box-sizing: border-box;
+        }
+        #modal-content {
+            max-width: 800px;
+            margin: 0 auto;
+            background: #111;
+            border: 1px solid #444;
+            padding: 20px;
+            border-radius: 8px;
+            color: white;
+        }
+        #face-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+            gap: 15px;
+            margin-top: 20px;
+        }
+        .face-item {
+            text-align: center;
+            border: 1px solid #333;
+            padding: 8px;
+            border-radius: 4px;
+        }
+        .face-item img {
+            width: 100px;
+            height: 100px;
+            object-fit: cover;
+            border-radius: 4px;
+        }
+        .face-item .name {
+            font-size: 12px;
+            margin: 5px 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-weight: bold;
+        }
+        .face-item .info {
+            font-size: 10px;
+            color: #888;
+            margin-bottom: 8px;
+        }
+        .face-item .actions {
+            display: flex;
+            gap: 5px;
+            justify-content: center;
+        }
+        .edit-btn {
+            background: #4444ff;
+            color: white;
+            border: none;
+            padding: 4px 8px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 11px;
+        }
+        .delete-btn {
+            background: #ff4444;
+            color: white;
+            border: none;
+            padding: 4px 8px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 11px;
+        }
+        .folder-item {
+            position: relative;
+            background: #1a1a1a;
+        }
+        .folder-icon {
+            position: absolute;
+            top: 5px;
+            left: 5px;
+            font-size: 16px;
+            z-index: 1;
+        }
+    </style>
+</head>
+<body>
+    <div id="device-warning" class="hidden">
+        <div class="error-icon">⚠️</div>
+        <h1 id="warning-title">缺少必要设备</h1>
+        <p id="warning-message">未检测到摄像头，无法运行应用程序</p>
+        <div class="instruction" id="warning-instruction"></div>
+        <button onclick="location.reload()">重新检测</button>
+    </div>
+
+    <div id="container">
+        <video id="input_video" playsinline></video>
+        <canvas id="output_canvas"></canvas>
+        <div id="loading">Loading Models...</div>
+        <div id="controls">
+            <button class="btn" onclick="toggleVideo()">显示/隐藏视频</button>
+            <button class="btn" onclick="toggleSkeleton()">显示/隐藏骨架</button>
+            <button class="btn" onclick="openFaceManager()">管理本地人脸库</button>
+        </div>
+    </div>
+
+    <div id="modal-overlay">
+        <div id="modal-content">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <h3 style="margin:0">管理本地人脸库 (IndexedDB)</h3>
+                <div>
+                    <button class="btn" onclick="clearAllFaces()" style="background:#cc0000">全部清空</button>
+                    <button class="btn" onclick="closeFaceManager()">关闭</button>
+                </div>
+            </div>
+            <div id="face-grid"></div>
+        </div>
+    </div>
+
+    <script>
+        function openFaceManager() {
+            document.getElementById('modal-overlay').style.display = 'block';
+            if (window.renderFaceList) window.renderFaceList();
+        }
+        function closeFaceManager() {
+            document.getElementById('modal-overlay').style.display = 'none';
+            // 关闭管理界面后，重置识别状态以强制更新显示的用户名
+            if (window.resetRecognition) window.resetRecognition();
+        }
+        async function clearAllFaces() {
+            if (confirm("确定要清除所有本地保存的人脸数据吗？")) {
+                if (window.localDB) {
+                    await window.localDB.clear();
+                    alert("本地人脸库已清空");
+                    location.reload();
+                }
+            }
+        }
+    </script>
+    <script src="device-detector.js"></script>
+    <script src="voice_control.js"></script>
+    <script src="gesture.js"></script>
+    <script src="ui.js"></script>
+    <script src="main.js"></script>
+</body>
+</html>
